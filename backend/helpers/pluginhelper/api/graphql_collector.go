@@ -148,10 +148,6 @@ func (collector *GraphqlCollector) Execute() errors.Error {
 	}
 
 	collector.args.Ctx.SetProgress(0, -1)
-	// workerErrors is appended from NextTick goroutines with no lock. Hold the
-	// cursor error aside and record it only after Wait, when those goroutines
-	// have finished. Paginated input collectors (for example GitHub jobs in
-	// PAGINATING mode) do both.
 	var inputCursorErr errors.Error
 	if collector.args.Input != nil {
 		iterator := collector.args.Input
@@ -183,9 +179,6 @@ func (collector *GraphqlCollector) Execute() errors.Error {
 				collector.exec(inputs)
 			}
 		}
-		// HasNext returns false both at a clean end and when the cursor fails.
-		// Without this, a dropped DB connection stops the refresh and the run
-		// still succeeds, leaving the unread rows stale.
 		inputCursorErr = iteratorErr(iterator)
 	} else {
 		// or we just did it once
@@ -194,6 +187,7 @@ func (collector *GraphqlCollector) Execute() errors.Error {
 
 	logger.Debug("wait for all async api to finished")
 	collector.args.GraphqlClient.Wait()
+	// NextTick appends workerErrors until Wait returns.
 	if inputCursorErr != nil {
 		collector.checkError(errors.Default.Wrap(inputCursorErr, "graphql collector input cursor failed"))
 	}

@@ -74,8 +74,7 @@ func TestOpenPrRefreshCollectorBatchesLoadedPullRequests(t *testing.T) {
 		bodies = append(bodies, string(raw))
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		// graphql-extend decodes pullRequest__0, not a pullRequest array.
-		// An empty repository object is enough: this test checks the request.
+		// Empty repository: graphql-extend expects pullRequest__N, and this test checks the request.
 		_, _ = io.WriteString(w, `{"data":{"repository":{}}}`)
 	}))
 	t.Cleanup(srv.Close)

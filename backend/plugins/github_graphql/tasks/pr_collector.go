@@ -33,11 +33,8 @@ import (
 
 const RAW_PRS_TABLE = "github_graphql_prs"
 
-// openPrRefreshInputStep is how many OPEN pull requests one detail query
-// asks for. Each pull request expands labels, commits and reviews at
-// first: 100, so a step of 100 makes one request very wide. 10 is a
-// precaution; a GitHub node or complexity error for a step of 100 was not
-// captured from the API.
+// openPrRefreshInputStep is how many OPEN pull requests one detail query asks for.
+// Each pull request expands labels, commits and reviews at first: 100.
 const openPrRefreshInputStep = 10
 
 // GraphqlQueryPrWrapper is a wrapper for collecting new PRs since the previous collection
@@ -229,9 +226,7 @@ func CollectPrs(taskCtx plugin.SubTaskContext) errors.Error {
 		return err
 	}
 
-	// Refetch OPEN pull requests. Load the rows before any GraphQL call so the
-	// DB cursor is not held open across slow HTTP. A cursor error used to look
-	// like the end of the rows and the rest of the OPEN pull requests were skipped.
+	// Load OPEN pull requests before GraphQL so the DB cursor is not held across HTTP.
 	db := taskCtx.GetDal()
 	var openPrs []models.GithubPullRequest
 	err = db.All(
@@ -297,7 +292,6 @@ func parseOpenPrDetailResponse(prUpdatedAt map[int]time.Time, queryWrapper any) 
 	return
 }
 
-// openPrIterator walks pull requests already loaded into memory.
 type openPrIterator struct {
 	prs []*models.GithubPullRequest
 	i   int

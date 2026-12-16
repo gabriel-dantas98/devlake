@@ -218,7 +218,6 @@ func (collector *ApiCollector) Execute() errors.Error {
 			}
 			collector.exec(input)
 		}
-		// HasNext returns false both at a clean end and when the cursor fails.
 		if iterErr := iteratorErr(iterator); err == nil && iterErr != nil {
 			err = iterErr
 		}
@@ -228,12 +227,9 @@ func (collector *ApiCollector) Execute() errors.Error {
 	}
 
 	if err != nil {
-		// A batched cursor error comes back from Fetch and used to return here,
-		// before WaitAsync, while requests from earlier batches were still running.
-		if collector.args.ApiClient != nil {
-			if waitErr := collector.args.ApiClient.WaitAsync(); waitErr != nil {
-				err = errors.Default.Combine([]error{err, waitErr})
-			}
+		// Close runs on return, so finish requests that still hold this input.
+		if waitErr := collector.args.ApiClient.WaitAsync(); waitErr != nil {
+			err = errors.Default.Combine([]error{err, waitErr})
 		}
 		return errors.Default.Wrap(err, "error executing collector")
 	}

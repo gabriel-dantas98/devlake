@@ -57,7 +57,7 @@ func TestGraphqlCollectorReturnsInputCursorError(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	require.Contains(t, errorChain(collector.Execute()), "input cursor failed")
+	require.Contains(t, lakeErrorText(collector.Execute()), "input cursor failed")
 }
 
 func TestGraphqlCollectorCursorErrorWaitsForAsyncPage(t *testing.T) {
@@ -77,9 +77,7 @@ func TestGraphqlCollectorCursorErrorWaitsForAsyncPage(t *testing.T) {
 	t.Cleanup(srv.Close)
 	go func() {
 		<-started
-		// The input loop has already scheduled this page. Give Execute time to
-		// block in Wait before the worker appends its own error.
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond) // let Execute block in Wait before this response returns
 		close(release)
 	}()
 
@@ -109,7 +107,7 @@ func TestGraphqlCollectorCursorErrorWaitsForAsyncPage(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	require.Contains(t, errorChain(collector.Execute()), "input cursor failed")
+	require.Contains(t, lakeErrorText(collector.Execute()), "input cursor failed")
 	require.Equal(t, int32(2), calls.Load())
 }
 
@@ -132,7 +130,7 @@ func TestApiCollectorReturnsInputCursorError(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	require.Contains(t, errorChain(collector.Execute()), "cursor lost")
+	require.Contains(t, lakeErrorText(collector.Execute()), "cursor lost")
 	apiClient.AssertCalled(t, "WaitAsync")
 }
 
@@ -142,7 +140,7 @@ func TestApiCollectorBatchedCursorErrorDrainsBeforeClose(t *testing.T) {
 	var closedWhileInflight atomic.Bool
 	rows := &stubRows{
 		next: []bool{true, true, true, false},
-		err:  &plainError{msg: "cursor lost"},
+		err:  fmt.Errorf("cursor lost"),
 	}
 	it, err := NewBatchedDalCursorIterator(nil, rows, reflect.TypeOf(struct{ ID int }{}), 2)
 	require.NoError(t, err)
@@ -164,7 +162,7 @@ func TestApiCollectorBatchedCursorErrorDrainsBeforeClose(t *testing.T) {
 				res := &http.Response{
 					StatusCode: http.StatusOK,
 					Request:    &http.Request{URL: &url.URL{Path: "/items"}},
-					Body:       io.NopCloser(&stringReader{s: "[]"}),
+					Body:       io.NopCloser(strings.NewReader("[]")),
 				}
 				_ = handler(res)
 				inflight.Add(-1)
@@ -189,7 +187,7 @@ func TestApiCollectorBatchedCursorErrorDrainsBeforeClose(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	require.Contains(t, errorChain(collector.Execute()), "cursor lost")
+	require.Contains(t, lakeErrorText(collector.Execute()), "cursor lost")
 	require.False(t, closedWhileInflight.Load(), "iterator closed while a request was still running")
 	apiClient.AssertCalled(t, "WaitAsync")
 }
@@ -223,9 +221,7 @@ type closeProbe struct {
 }
 
 func (c *closeProbe) Close() errors.Error {
-	if c.onClose != nil {
-		c.onClose()
-	}
+	c.onClose()
 	return c.DalCursorIterator.Close()
 }
 
@@ -270,32 +266,14 @@ func (m *mockAsyncClient) GetTickInterval() time.Duration {
 
 func (m *mockAsyncClient) Release() { m.Called() }
 
-// errorChain includes Error() and the wrapped causes. Lake errors print only
-// the outer message from Error(), so the cursor text lives on the cause.
-func errorChain(err error) string {
-	var b strings.Builder
-	seen := map[error]struct{}{}
-	var walk func(error)
-	walk = func(err error) {
-		if err == nil {
-			return
-		}
-		if _, ok := seen[err]; ok {
-			return
-		}
-		seen[err] = struct{}{}
-		fmt.Fprintf(&b, "%s\n%+v\n", err.Error(), err)
-		switch u := err.(type) {
-		case interface{ Unwrap() error }:
-			walk(u.Unwrap())
-		case interface{ Unwrap() []error }:
-			for _, next := range u.Unwrap() {
-				walk(next)
-			}
-		}
+func lakeErrorText(err error) string {
+	if lakeErr := errors.AsLakeErrorType(err); lakeErr != nil {
+		return lakeErr.Messages().Format()
 	}
-	walk(err)
-	return b.String()
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func newCollectorFixtures(t *testing.T) (*mockdal.Dal, *mockplugin.SubTaskContext) {
@@ -321,22 +299,4 @@ func newCollectorFixtures(t *testing.T) (*mockdal.Dal, *mockplugin.SubTaskContex
 	ctx.On("GetName").Return("test").Maybe()
 	ctx.On("TaskContext").Return(taskCtx)
 	return db, ctx
-}
-
-type plainError struct{ msg string }
-
-func (e *plainError) Error() string { return e.msg }
-
-type stringReader struct {
-	s string
-	i int
-}
-
-func (r *stringReader) Read(p []byte) (int, error) {
-	if r.i >= len(r.s) {
-		return 0, io.EOF
-	}
-	n := copy(p, r.s[r.i:])
-	r.i += n
-	return n, nil
 }
