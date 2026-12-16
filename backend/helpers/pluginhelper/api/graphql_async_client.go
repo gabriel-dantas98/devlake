@@ -200,7 +200,7 @@ func (apiClient *GraphqlAsyncClient) Query(q interface{}, variables map[string]i
 			return nil, nil
 		default:
 			var dataErrors []graphql.DataError
-			dataErrors, err := apiClient.client.Query(apiClient.ctx, q, variables)
+			dataErrors, err = apiClient.client.Query(apiClient.ctx, q, variables)
 			if err == context.Canceled {
 				return nil, err
 			}

@@ -218,12 +218,19 @@ func (collector *ApiCollector) Execute() errors.Error {
 			}
 			collector.exec(input)
 		}
+		if iterErr := iteratorErr(iterator); err == nil && iterErr != nil {
+			err = iterErr
+		}
 	} else {
 		// or we just did it once
 		collector.exec(nil)
 	}
 
 	if err != nil {
+		// Close runs on return, so finish requests that still hold this input.
+		if waitErr := collector.args.ApiClient.WaitAsync(); waitErr != nil {
+			err = errors.Default.Combine([]error{err, waitErr})
+		}
 		return errors.Default.Wrap(err, "error executing collector")
 	}
 	logger.Debug("wait for all async api to be finished")

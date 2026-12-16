@@ -148,6 +148,7 @@ func (collector *GraphqlCollector) Execute() errors.Error {
 	}
 
 	collector.args.Ctx.SetProgress(0, -1)
+	var inputCursorErr errors.Error
 	if collector.args.Input != nil {
 		iterator := collector.args.Input
 		defer iterator.Close()
@@ -178,6 +179,7 @@ func (collector *GraphqlCollector) Execute() errors.Error {
 				collector.exec(inputs)
 			}
 		}
+		inputCursorErr = iteratorErr(iterator)
 	} else {
 		// or we just did it once
 		collector.exec(nil)
@@ -185,6 +187,10 @@ func (collector *GraphqlCollector) Execute() errors.Error {
 
 	logger.Debug("wait for all async api to finished")
 	collector.args.GraphqlClient.Wait()
+	// NextTick appends workerErrors until Wait returns.
+	if inputCursorErr != nil {
+		collector.checkError(errors.Default.Wrap(inputCursorErr, "graphql collector input cursor failed"))
+	}
 
 	if collector.HasError() {
 		err = errors.Default.Combine(collector.workerErrors)

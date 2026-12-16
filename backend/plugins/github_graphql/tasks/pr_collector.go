@@ -19,7 +19,6 @@ package tasks
 
 import (
 	"encoding/json"
-	"reflect"
 	"strings"
 	"time"
 
@@ -33,6 +32,10 @@ import (
 )
 
 const RAW_PRS_TABLE = "github_graphql_prs"
+
+// openPrRefreshInputStep is how many OPEN pull requests one detail query asks for.
+// Each pull request expands labels, commits and reviews at first: 100.
+const openPrRefreshInputStep = 10
 
 // GraphqlQueryPrWrapper is a wrapper for collecting new PRs since the previous collection
 type GraphqlQueryPrWrapper struct {
@@ -223,56 +226,29 @@ func CollectPrs(taskCtx plugin.SubTaskContext) errors.Error {
 		return err
 	}
 
-	// refetch(refresh) for existing PRs in the database that are still OPEN
+	// Load OPEN pull requests before GraphQL so the DB cursor is not held across HTTP.
 	db := taskCtx.GetDal()
-	cursor, err := db.Cursor(
+	var openPrs []models.GithubPullRequest
+	err = db.All(
+		&openPrs,
+		dal.Select("number, github_updated_at"),
 		dal.From(models.GithubPullRequest{}.TableName()),
-		dal.Where("state = ? AND repo_id = ? AND connection_id=?", "OPEN", data.Options.GithubId, data.Options.ConnectionId),
+		dal.Where("state = ? AND repo_id = ? AND connection_id = ?", "OPEN", data.Options.GithubId, data.Options.ConnectionId),
 	)
-	if err != nil {
-		return err
-	}
-	iterator, err := api.NewDalCursorIterator(db, cursor, reflect.TypeOf(models.GithubPullRequest{}))
 	if err != nil {
 		return err
 	}
 	prUpdatedAt := make(map[int]time.Time)
 	err = apiCollector.InitGraphQLCollector(api.GraphqlCollectorArgs{
 		GraphqlClient: data.GraphqlClient,
-		Input:         iterator,
-		InputStep:     100,
+		Input:         newOpenPrIterator(openPrs),
+		InputStep:     openPrRefreshInputStep,
 		Incremental:   true,
 		BuildQuery: func(reqData *api.GraphqlRequestData) (interface{}, map[string]interface{}, error) {
-			query := &GraphqlQueryPrDetailWrapper{}
-			if reqData == nil {
-				return query, map[string]interface{}{}, nil
-			}
-			ownerName := strings.Split(data.Options.Name, "/")
-			inputPrs := reqData.Input.([]interface{})
-			outputPrs := []map[string]interface{}{}
-			for _, i := range inputPrs {
-				inputPr := i.(*models.GithubPullRequest)
-				outputPrs = append(outputPrs, map[string]interface{}{
-					`number`: graphql.Int(inputPr.Number),
-				})
-				prUpdatedAt[inputPr.Number] = inputPr.GithubUpdatedAt
-			}
-			variables := map[string]interface{}{
-				"pullRequest": outputPrs,
-				"owner":       graphql.String(ownerName[0]),
-				"name":        graphql.String(ownerName[1]),
-			}
-			return query, variables, nil
+			return buildOpenPrDetailQuery(data.Options.Name, prUpdatedAt, reqData)
 		},
 		ResponseParser: func(queryWrapper any) (messages []json.RawMessage, err errors.Error) {
-			query := queryWrapper.(*GraphqlQueryPrDetailWrapper)
-			prs := query.Repository.PullRequests
-			for _, rawL := range prs {
-				if rawL.UpdatedAt.After(prUpdatedAt[rawL.Number]) {
-					messages = append(messages, errors.Must1(json.Marshal(rawL)))
-				}
-			}
-			return
+			return parseOpenPrDetailResponse(prUpdatedAt, queryWrapper)
 		},
 	})
 	if err != nil {
@@ -281,3 +257,60 @@ func CollectPrs(taskCtx plugin.SubTaskContext) errors.Error {
 
 	return apiCollector.Execute()
 }
+
+func buildOpenPrDetailQuery(fullName string, prUpdatedAt map[int]time.Time, reqData *api.GraphqlRequestData) (interface{}, map[string]interface{}, error) {
+	query := &GraphqlQueryPrDetailWrapper{}
+	if reqData == nil {
+		return query, map[string]interface{}{}, nil
+	}
+	ownerName := strings.Split(fullName, "/")
+	inputPrs := reqData.Input.([]interface{})
+	outputPrs := []map[string]interface{}{}
+	for _, i := range inputPrs {
+		inputPr := i.(*models.GithubPullRequest)
+		outputPrs = append(outputPrs, map[string]interface{}{
+			`number`: graphql.Int(inputPr.Number),
+		})
+		prUpdatedAt[inputPr.Number] = inputPr.GithubUpdatedAt
+	}
+	variables := map[string]interface{}{
+		"pullRequest": outputPrs,
+		"owner":       graphql.String(ownerName[0]),
+		"name":        graphql.String(ownerName[1]),
+	}
+	return query, variables, nil
+}
+
+func parseOpenPrDetailResponse(prUpdatedAt map[int]time.Time, queryWrapper any) (messages []json.RawMessage, err errors.Error) {
+	query := queryWrapper.(*GraphqlQueryPrDetailWrapper)
+	prs := query.Repository.PullRequests
+	for _, rawL := range prs {
+		if rawL.UpdatedAt.After(prUpdatedAt[rawL.Number]) {
+			messages = append(messages, errors.Must1(json.Marshal(rawL)))
+		}
+	}
+	return
+}
+
+type openPrIterator struct {
+	prs []*models.GithubPullRequest
+	i   int
+}
+
+func newOpenPrIterator(prs []models.GithubPullRequest) api.Iterator {
+	copied := make([]*models.GithubPullRequest, len(prs))
+	for i := range prs {
+		copied[i] = &prs[i]
+	}
+	return &openPrIterator{prs: copied}
+}
+
+func (it *openPrIterator) HasNext() bool { return it.i < len(it.prs) }
+
+func (it *openPrIterator) Fetch() (interface{}, errors.Error) {
+	pr := it.prs[it.i]
+	it.i++
+	return pr, nil
+}
+
+func (it *openPrIterator) Close() errors.Error { return nil }

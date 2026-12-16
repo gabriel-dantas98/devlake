@@ -38,6 +38,7 @@ type DalCursorIterator struct {
 	cursor    dal.Rows
 	elemType  reflect.Type
 	batchSize int
+	err       errors.Error
 }
 
 // NewDalCursorIterator FIXME ...
@@ -56,8 +57,36 @@ func NewBatchedDalCursorIterator(db dal.Dal, cursor dal.Rows, elemType reflect.T
 }
 
 // HasNext increments the row cursor. If we're at the end, it'll return false.
+// A cursor failure also returns false; Err distinguishes that from a clean end.
 func (c *DalCursorIterator) HasNext() bool {
-	return c.cursor.Next()
+	if c.err != nil {
+		return false
+	}
+	if c.cursor.Next() {
+		return true
+	}
+	if err := c.cursor.Err(); err != nil {
+		c.err = errors.Convert(err)
+	}
+	return false
+}
+
+// Err returns the cursor error that made HasNext return false, or nil when
+// the rows ended cleanly.
+func (c *DalCursorIterator) Err() errors.Error {
+	return c.err
+}
+
+// iteratorErr returns a failure that made HasNext return false.
+// Iterators that cannot fail this way do not implement Err.
+func iteratorErr(iterator Iterator) errors.Error {
+	type fallibleIterator interface {
+		Err() errors.Error
+	}
+	if fi, ok := iterator.(fallibleIterator); ok {
+		return fi.Err()
+	}
+	return nil
 }
 
 // Fetch if batching is disabled, it'll read a single row, otherwise it'll read as many rows up to the batch size, and the
@@ -89,6 +118,9 @@ func (c *DalCursorIterator) batchedFetch() (interface{}, errors.Error) {
 		if i == c.batchSize || !c.HasNext() {
 			break
 		}
+	}
+	if c.err != nil {
+		return nil, c.err
 	}
 	return elems, nil
 }
