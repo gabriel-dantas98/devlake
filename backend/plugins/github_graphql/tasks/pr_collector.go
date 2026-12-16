@@ -35,8 +35,9 @@ const RAW_PRS_TABLE = "github_graphql_prs"
 
 // openPrRefreshInputStep is how many OPEN pull requests one detail query
 // asks for. Each pull request expands labels, commits and reviews at
-// first: 100, and a step of 100 trips GitHub's GraphQL node and complexity
-// limits, so the refresh request fails and those pull requests stay OPEN.
+// first: 100, so a step of 100 makes one request very wide. 10 is a
+// precaution; a GitHub node or complexity error for a step of 100 was not
+// captured from the API.
 const openPrRefreshInputStep = 10
 
 // GraphqlQueryPrWrapper is a wrapper for collecting new PRs since the previous collection
@@ -249,36 +250,10 @@ func CollectPrs(taskCtx plugin.SubTaskContext) errors.Error {
 		InputStep:     openPrRefreshInputStep,
 		Incremental:   true,
 		BuildQuery: func(reqData *api.GraphqlRequestData) (interface{}, map[string]interface{}, error) {
-			query := &GraphqlQueryPrDetailWrapper{}
-			if reqData == nil {
-				return query, map[string]interface{}{}, nil
-			}
-			ownerName := strings.Split(data.Options.Name, "/")
-			inputPrs := reqData.Input.([]interface{})
-			outputPrs := []map[string]interface{}{}
-			for _, i := range inputPrs {
-				inputPr := i.(*models.GithubPullRequest)
-				outputPrs = append(outputPrs, map[string]interface{}{
-					`number`: graphql.Int(inputPr.Number),
-				})
-				prUpdatedAt[inputPr.Number] = inputPr.GithubUpdatedAt
-			}
-			variables := map[string]interface{}{
-				"pullRequest": outputPrs,
-				"owner":       graphql.String(ownerName[0]),
-				"name":        graphql.String(ownerName[1]),
-			}
-			return query, variables, nil
+			return buildOpenPrDetailQuery(data.Options.Name, prUpdatedAt, reqData)
 		},
 		ResponseParser: func(queryWrapper any) (messages []json.RawMessage, err errors.Error) {
-			query := queryWrapper.(*GraphqlQueryPrDetailWrapper)
-			prs := query.Repository.PullRequests
-			for _, rawL := range prs {
-				if rawL.UpdatedAt.After(prUpdatedAt[rawL.Number]) {
-					messages = append(messages, errors.Must1(json.Marshal(rawL)))
-				}
-			}
-			return
+			return parseOpenPrDetailResponse(prUpdatedAt, queryWrapper)
 		},
 	})
 	if err != nil {
@@ -286,6 +261,40 @@ func CollectPrs(taskCtx plugin.SubTaskContext) errors.Error {
 	}
 
 	return apiCollector.Execute()
+}
+
+func buildOpenPrDetailQuery(fullName string, prUpdatedAt map[int]time.Time, reqData *api.GraphqlRequestData) (interface{}, map[string]interface{}, error) {
+	query := &GraphqlQueryPrDetailWrapper{}
+	if reqData == nil {
+		return query, map[string]interface{}{}, nil
+	}
+	ownerName := strings.Split(fullName, "/")
+	inputPrs := reqData.Input.([]interface{})
+	outputPrs := []map[string]interface{}{}
+	for _, i := range inputPrs {
+		inputPr := i.(*models.GithubPullRequest)
+		outputPrs = append(outputPrs, map[string]interface{}{
+			`number`: graphql.Int(inputPr.Number),
+		})
+		prUpdatedAt[inputPr.Number] = inputPr.GithubUpdatedAt
+	}
+	variables := map[string]interface{}{
+		"pullRequest": outputPrs,
+		"owner":       graphql.String(ownerName[0]),
+		"name":        graphql.String(ownerName[1]),
+	}
+	return query, variables, nil
+}
+
+func parseOpenPrDetailResponse(prUpdatedAt map[int]time.Time, queryWrapper any) (messages []json.RawMessage, err errors.Error) {
+	query := queryWrapper.(*GraphqlQueryPrDetailWrapper)
+	prs := query.Repository.PullRequests
+	for _, rawL := range prs {
+		if rawL.UpdatedAt.After(prUpdatedAt[rawL.Number]) {
+			messages = append(messages, errors.Must1(json.Marshal(rawL)))
+		}
+	}
+	return
 }
 
 // openPrIterator walks pull requests already loaded into memory.

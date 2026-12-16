@@ -82,3 +82,22 @@ func TestDalCursorIteratorCleanEndHasNoError(t *testing.T) {
 	require.NoError(t, it.Err())
 	require.NoError(t, iteratorErr(it))
 }
+
+func TestBatchedDalCursorIteratorMidBatchCursorError(t *testing.T) {
+	rows := &stubRows{
+		next: []bool{true, true, true, false},
+		err:  errors.New("cursor lost"),
+	}
+	it, err := NewBatchedDalCursorIterator(nil, rows, reflect.TypeOf(struct{ ID int }{}), 2)
+	require.NoError(t, err)
+
+	require.True(t, it.HasNext())
+	first, err := it.Fetch()
+	require.NoError(t, err)
+	require.Len(t, first.([]interface{}), 2)
+
+	require.True(t, it.HasNext())
+	_, err = it.Fetch()
+	require.ErrorContains(t, err, "cursor lost")
+	require.ErrorContains(t, it.Err(), "cursor lost")
+}

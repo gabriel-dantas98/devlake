@@ -228,6 +228,13 @@ func (collector *ApiCollector) Execute() errors.Error {
 	}
 
 	if err != nil {
+		// A batched cursor error comes back from Fetch and used to return here,
+		// before WaitAsync, while requests from earlier batches were still running.
+		if collector.args.ApiClient != nil {
+			if waitErr := collector.args.ApiClient.WaitAsync(); waitErr != nil {
+				err = errors.Default.Combine([]error{err, waitErr})
+			}
+		}
 		return errors.Default.Wrap(err, "error executing collector")
 	}
 	logger.Debug("wait for all async api to be finished")
