@@ -218,6 +218,10 @@ func (collector *ApiCollector) Execute() errors.Error {
 			}
 			collector.exec(input)
 		}
+		// HasNext returns false both at a clean end and when the cursor fails.
+		if iterErr := iteratorErr(iterator); err == nil && iterErr != nil {
+			err = iterErr
+		}
 	} else {
 		// or we just did it once
 		collector.exec(nil)

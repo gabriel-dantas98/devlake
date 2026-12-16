@@ -178,6 +178,12 @@ func (collector *GraphqlCollector) Execute() errors.Error {
 				collector.exec(inputs)
 			}
 		}
+		// HasNext returns false both at a clean end and when the cursor fails.
+		// Without this, a dropped DB connection stops the refresh and the run
+		// still succeeds, leaving the unread rows stale.
+		if iterErr := iteratorErr(iterator); iterErr != nil {
+			collector.checkError(errors.Default.Wrap(iterErr, "graphql collector input cursor failed"))
+		}
 	} else {
 		// or we just did it once
 		collector.exec(nil)

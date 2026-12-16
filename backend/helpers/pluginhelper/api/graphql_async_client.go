@@ -199,8 +199,10 @@ func (apiClient *GraphqlAsyncClient) Query(q interface{}, variables map[string]i
 		case <-apiClient.ctx.Done():
 			return nil, nil
 		default:
+			// =, not :=. dataErrors is new in this block, so := would redeclare
+			// err and the wrap after the loop would see the outer nil.
 			var dataErrors []graphql.DataError
-			dataErrors, err := apiClient.client.Query(apiClient.ctx, q, variables)
+			dataErrors, err = apiClient.client.Query(apiClient.ctx, q, variables)
 			if err == context.Canceled {
 				return nil, err
 			}
